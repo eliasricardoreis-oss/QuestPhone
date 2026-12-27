@@ -30,7 +30,15 @@ final class VRController: UIViewController, ARSessionDelegate {
     private let colors: [UIColor] = [.cyan, .magenta]
     private let queue = DispatchQueue(label: "hands")
     private var busy = false
-    private let label = UILabel()
+    private var labels = [UILabel(), UILabel()]
+    private let haptics = Haptics()
+    private var toys: Toys?
+    private var palmSize: [Float] = [0.09, 0.09]      // metros; o LiDAR calibra
+    private typealias Held = (p: simd_float3, t: Double)
+    private var held = [[Held?]](repeating: [Held?](repeating: nil, count: 21), count: 2)
+    private var lastFrame: Double = 0
+    private var batteryAt: Double = 0
+    private var tracking = ""
     private var frames = 0, detections = 0
     private var since = CACurrentMediaTime()
 
@@ -87,14 +95,22 @@ final class VRController: UIViewController, ARSessionDelegate {
             eyes.append(v)
         }
 
-        label.textColor = .green
-        label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        view.addSubview(label)
         if game {
             let g = GameView(area: view.bounds)
             g.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(g)
+        } else {
+            toys = Toys(parent: scene.rootNode)
         }
+        // um status por olho, por cima do jogo
+        for l in labels {
+            l.textColor = .green
+            l.textAlignment = .center
+            l.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+            l.isHidden = !Cfg.hud
+            view.addSubview(l)
+        }
+        UIDevice.current.isBatteryMonitoringEnabled = true
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(clear)))
         let twice = UITapGestureRecognizer(target: self, action: #selector(recenter))
         twice.numberOfTapsRequired = 2
@@ -116,7 +132,9 @@ final class VRController: UIViewController, ARSessionDelegate {
         eyes[0].frame = CGRect(x: 0, y: 0, width: w - 1, height: h)
         eyes[1].frame = CGRect(x: w + 1, y: 0, width: w - 1, height: h)
         }
-        label.frame = CGRect(x: 40, y: h - 30, width: view.bounds.width - 80, height: 18)
+        for (i, l) in labels.enumerated() {
+            l.frame = CGRect(x: CGFloat(i) * w, y: h * 0.82, width: w, height: 16)
+        }
     }
 
     private func material(_ color: UIColor) -> SCNMaterial {
@@ -128,6 +146,7 @@ final class VRController: UIViewController, ARSessionDelegate {
 
     @objc private func clear() {
         paint.childNodes.forEach { $0.removeFromParentNode() }
+        toys?.reset()
     }
 
     // toque duplo: a posicao e direcao atuais viram o centro
@@ -136,6 +155,11 @@ final class VRController: UIViewController, ARSessionDelegate {
         var t = simd_float4x4(simd_quatf(angle: cam.eulerAngles.y, axis: simd_float3(0, 1, 0)))
         t.columns.3 = cam.transform.columns.3
         session.setWorldOrigin(relativeTransform: t)
+        // o mundo mudou: esquece o historico antigo
+        filters = [[OneEuro]](repeating: [OneEuro](repeating: OneEuro(), count: 21), count: 2)
+        held = held.map { $0.map { _ in nil } }
+        last = [nil, nil]
+        for h in 0..<2 { controllers.lost(h) }
     }
 
     // segurar o dedo: botao Menu do controle esquerdo
@@ -149,9 +173,28 @@ final class VRController: UIViewController, ARSessionDelegate {
         controllers.head(frame.camera.transform)
         frames += 1
         let now = CACurrentMediaTime()
+        if game { haptics.poll() }
+        toys?.step(controllers, dt: Float(min(max(frame.timestamp - lastFrame, 0), 0.05)))
+        lastFrame = frame.timestamp
         if now - since >= 1 {
-            label.text = "tracking \(frames) fps | maos \(detections) fps | toque = limpar"
+            switch frame.camera.trackingState {
+            case .normal: tracking = ""
+            case .limited(.insufficientFeatures): tracking = " | POUCA LUZ/TEXTURA"
+            case .limited(.excessiveMotion): tracking = " | DEVAGAR"
+            default: tracking = " | SEM 6DoF"
+            }
+            if ProcessInfo.processInfo.thermalState.rawValue >= 2 { tracking += " | ESQUENTANDO" }
+            let e = now - seenAt[0] < 0.3 ? controllers.buttonName(0) : "--"
+            let d = now - seenAt[1] < 0.3 ? controllers.buttonName(1) : "--"
+            let text = "E \(e) | D \(d) | \(detections) fps\(tracking)"
+            labels.forEach { $0.text = text }
             frames = 0; detections = 0; since = now
+        }
+        if now - batteryAt > 10 {
+            batteryAt = now
+            let device = UIDevice.current
+            if device.batteryLevel >= 0 { kl_ovrp_set_battery_level(Int32(device.batteryLevel * 100)) }
+            kl_ovrp_set_battery_charging(device.batteryState == .charging ? 1 : 0)
         }
         if busy { return }
         busy = true
@@ -159,6 +202,7 @@ final class VRController: UIViewController, ARSessionDelegate {
         let k = frame.camera.intrinsics
         let pose = frame.camera.transform
         let depthMap = frame.sceneDepth?.depthMap
+        let captured = frame.timestamp
         queue.async(qos: .userInteractive) { [weak self] in
             let request = VNDetectHumanHandPoseRequest()
             request.maximumHandCount = 2
@@ -166,14 +210,14 @@ final class VRController: UIViewController, ARSessionDelegate {
             let found = request.results ?? []
             let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
             DispatchQueue.main.async {
-                self?.apply(found, size: size, k: k, pose: pose, depthMap: depthMap)
+                self?.apply(found, size: size, k: k, pose: pose, depthMap: depthMap, captured: captured)
                 self?.busy = false
             }
         }
     }
 
     private func apply(_ hands: [VNHumanHandPoseObservation], size: CGSize,
-                       k: simd_float3x3, pose: simd_float4x4, depthMap: CVPixelBuffer?) {
+                       k: simd_float3x3, pose: simd_float4x4, depthMap: CVPixelBuffer?, captured: Double) {
         detections += 1
         var seen = [false, false]
         let order: [VNHumanHandPoseObservation.JointName] = [
@@ -205,13 +249,26 @@ final class VRController: UIViewController, ARSessionDelegate {
             let dt = Float(now - seenAt[h])
             seenAt[h] = now
 
-            // profundidade estimada pelo tamanho da mao (sem LiDAR)
-            var d = k[0][0] * 0.09 / palm
+            // profundidade: LiDAR quando tem; senao, o tamanho da mao (calibrado pelo LiDAR)
+            let size3 = palmSize[h] * Cfg.handSize
+            var d = k[0][0] * size3 / palm
             if let a = px(.indexMCP), let b = px(.littleMCP), simd_distance(a, b) > 5 {
-                d = min(d, k[0][0] * 0.065 / simd_distance(a, b))
+                d = min(d, k[0][0] * size3 * 0.72 / simd_distance(a, b))
             }
             let measured = depthMap.flatMap { lidarDepth($0, (wrist + middle) / 2, size) }
-            depth[h] += (min(max(measured ?? d, 0.15), 1.0) - depth[h]) * (measured == nil ? 0.25 : 0.6)
+            let target = min(max(measured ?? d, 0.15), 1.0)
+            if dt > 0.3 {
+                depth[h] = target
+            } else {
+                // variacao grande = movimento real; pequena = ruido
+                let jump = abs(target - depth[h])
+                let base: Float = measured == nil ? 0.15 : 0.35
+                depth[h] += (target - depth[h]) * min(base + jump * 4, 0.85)
+            }
+            if let m = measured {
+                let real = m * palm / k[0][0]
+                if real > 0.06 && real < 0.12 { palmSize[h] += (real - palmSize[h]) * 0.03 }
+            }
 
             func world(_ p: simd_float2) -> simd_float3 {
                 let z = depth[h]
@@ -222,11 +279,25 @@ final class VRController: UIViewController, ARSessionDelegate {
             }
             var points = [simd_float3?](repeating: nil, count: 21)
             for (i, name) in order.enumerated() {
-                if let p = px(name) { points[i] = filters[h][i].step(world(p), dt: max(dt, 0.001)) }
+                if let p = px(name) {
+                    let q = filters[h][i].step(world(p), dt: max(dt, 0.001))
+                    points[i] = q
+                    held[h][i] = (q, now)
+                } else if let old = held[h][i], now - old.t < 0.15 {
+                    points[i] = old.p   // dedo escondido por um instante
+                }
             }
-            controllers.update(hand: h, joints: points, pose: pose)
+            // palma virada para o rosto (sinal muda entre as maos)
+            var facing = false
+            if let a = px(.indexMCP), let b = px(.littleMCP) {
+                let u = a - wrist, v = b - wrist
+                let cross = (u.x * v.y - u.y * v.x) / (palm * palm)
+                facing = h == 0 ? cross > 0.25 : cross < -0.25
+            }
+            controllers.update(hand: h, joints: points, pose: pose, palmFacing: facing,
+                               age: CACurrentMediaTime() - captured)
             for (i, name) in order.enumerated() {
-                if px(name) != nil, let p = points[i] {
+                if let p = points[i] {
                     joints[h][i].simdPosition = p
                     joints[h][i].isHidden = false
                 } else {
@@ -234,7 +305,7 @@ final class VRController: UIViewController, ARSessionDelegate {
                 }
             }
 
-            if let t = px(.thumbTip), let i = px(.indexTip), simd_distance(t, i) < palm * 0.3 {
+            if !controllers.gripping(h), let t = px(.thumbTip), let i = px(.indexTip), simd_distance(t, i) < palm * 0.3 {
                 stroke(h, to: world((t + i) / 2))
             } else {
                 last[h] = nil

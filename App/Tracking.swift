@@ -27,19 +27,25 @@ struct OneEuro {
         guard let old = x, dt < 0.3 else { x = v; speed = 0; return v }
         func alpha(_ cutoff: Float) -> Float { 1 / (1 + 1 / (2 * .pi * cutoff * dt)) }
         speed += (simd_distance(v, old) / dt - speed) * alpha(1)
-        let out = old + (v - old) * alpha(1.5 + 8 * speed)
+        let out = old + (v - old) * alpha(3.0 - 2.5 * Cfg.smoothing + 8 * speed)
         x = out
         return out
     }
 }
 
-// profundidade do LiDAR (metros) num ponto da imagem da camera
+// profundidade do LiDAR (metros): mediana de 3x3 em volta do ponto, ignora buracos
 func lidarDepth(_ map: CVPixelBuffer, _ p: simd_float2, _ image: CGSize) -> Float? {
     CVPixelBufferLockBaseAddress(map, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
     let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map)
     let x = Int(p.x / Float(image.width) * Float(w)), y = Int(p.y / Float(image.height) * Float(h))
-    guard x >= 0, y >= 0, x < w, y < h, let base = CVPixelBufferGetBaseAddress(map) else { return nil }
-    let d = base.advanced(by: y * CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(to: Float32.self)[x]
-    return d > 0.1 && d < 1.2 ? d : nil
+    guard x >= 1, y >= 1, x < w - 1, y < h - 1, let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+    let row = CVPixelBufferGetBytesPerRow(map)
+    var values: [Float] = []
+    for dy in -1...1 {
+        let line = base.advanced(by: (y + dy) * row).assumingMemoryBound(to: Float32.self)
+        for dx in -1...1 where line[x + dx] > 0.1 && line[x + dx] < 1.2 { values.append(line[x + dx]) }
+    }
+    if values.count < 3 { return nil }
+    return values.sorted()[values.count / 2]
 }

@@ -11,6 +11,7 @@ struct Menu0: View {
     @State private var playing = false
     @State private var picking = false
     @State private var report = ""
+    @State private var settings = false
 
     var body: some View {
         if playing {
@@ -33,6 +34,8 @@ struct Menu0: View {
                     }
                     Button("Analisar um APK") { picking = true }
                     Toggle("Lentes do Cardboard", isOn: $lens).frame(width: 280)
+                    Button(settings ? "Fechar ajustes" : "Ajustes e gestos") { settings.toggle() }
+                    if settings { SettingsView() }
                     Text(report).font(.system(size: 12, design: .monospaced))
                 }
                 .buttonStyle(.borderedProminent)
