@@ -33,6 +33,11 @@ MVKFW=$(find "$PWD/mvk" -type d -name MoltenVK.framework -path '*ios-arm64/*' | 
 LD="-force_load $PWD/libklepton.a -lz -lc++"
 for f in AudioToolbox CoreAudio VideoToolbox CoreMedia CoreVideo IOSurface CoreFoundation AVFoundation Foundation Metal QuartzCore UIKit CoreGraphics; do LD="$LD -framework $f"; done
 
+# o compilador de .metal e um download separado nos Xcodes novos
+xcrun -sdk iphoneos metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+xcrun -sdk iphoneos metal -c App/Lens.metal -o lens.air 2>err.txt \
+  || { echo "== App/Lens.metal" >> relatorio.txt; grep -m20 "error" err.txt >> relatorio.txt; exit 1; }
+
 xcodegen generate
 if ! xcodebuild -project QuestTest.xcodeproj -target QuestTest -sdk iphoneos -configuration Release \
      SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO OTHER_LDFLAGS="$LD" build > xcode.log 2>&1; then

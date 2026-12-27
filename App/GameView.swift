@@ -8,9 +8,9 @@ final class GameView: MTKView, MTKViewDelegate {
     private static var started = false   // o Klepton so liga uma vez por processo
     private var shown = false
 
-    init(frame: CGRect) {
+    init(area: CGRect) {
         let dev = MTLCreateSystemDefaultDevice()
-        super.init(frame: frame, device: dev)
+        super.init(frame: area, device: dev)
         colorPixelFormat = .bgra8Unorm_srgb
         preferredFramesPerSecond = 60
         queue = dev?.makeCommandQueue()

@@ -88,7 +88,7 @@ final class VRController: UIViewController, ARSessionDelegate {
         label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         view.addSubview(label)
         if game {
-            let g = GameView(frame: view.bounds)
+            let g = GameView(area: view.bounds)
             g.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(g)
         }
@@ -96,7 +96,7 @@ final class VRController: UIViewController, ARSessionDelegate {
         let twice = UITapGestureRecognizer(target: self, action: #selector(recenter))
         twice.numberOfTapsRequired = 2
         view.addGestureRecognizer(twice)
-        view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(menu)))
+        view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(holdMenu)))
 
         session.delegate = self
         session.run(ARWorldTrackingConfiguration())
@@ -130,7 +130,7 @@ final class VRController: UIViewController, ARSessionDelegate {
     }
 
     // segurar o dedo: botao Menu do controle esquerdo
-    @objc private func menu(_ g: UILongPressGestureRecognizer) {
+    @objc private func holdMenu(_ g: UILongPressGestureRecognizer) {
         controllers.menu = g.state == .began || g.state == .changed
         controllers.sendMenu()
     }
