@@ -74,7 +74,7 @@ final class VRController: UIViewController, ARSessionDelegate {
             v.rendersContinuously = true
             v.isPlaying = true
             if UserDefaults.standard.bool(forKey: "lens") {
-                v.technique = SCNTechnique(dictionary: [
+                v.technique = lensTechnique([
                     "passes": ["lens": ["draw": "DRAW_QUAD",
                         "metalVertexShader": "lensVertex", "metalFragmentShader": "lensFragment",
                         "inputs": ["colorSampler": "COLOR"], "outputs": ["color": "COLOR"]]],

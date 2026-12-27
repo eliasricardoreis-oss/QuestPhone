@@ -14,7 +14,7 @@ final class GameView: MTKView, MTKViewDelegate {
         colorPixelFormat = .bgra8Unorm_srgb
         preferredFramesPerSecond = 60
         queue = dev?.makeCommandQueue()
-        if let lib = dev?.makeDefaultLibrary() {
+        if let lib = dev.flatMap(makeShaderLibrary) {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = lib.makeFunction(name: "gameVertex")
             d.fragmentFunction = lib.makeFunction(name: "gameFragment")
