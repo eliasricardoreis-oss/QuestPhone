@@ -42,5 +42,6 @@ if ! xcodebuild -project QuestTest.xcodeproj -target QuestTest -sdk iphoneos -co
 fi
 rm -rf Payload && mkdir Payload && cp -R build/Release-iphoneos/QuestTest.app Payload/
 bash jogo.sh Payload/QuestTest.app "$MVKFW"
+bash angle.sh Payload/QuestTest.app
 zip -qr QuestTest.ipa Payload
 echo "IPA pronto" >> relatorio.txt

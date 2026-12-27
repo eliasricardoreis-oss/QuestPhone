@@ -49,10 +49,23 @@ final class GameView: MTKView, MTKViewDelegate {
             try? fm.createSymbolicLink(atPath: docs + "/" + to, withDestinationPath: res + "/" + from)
         }
         setenv("KL_TARGET", "jogo", 1)
+        setenv("KL_GLFB", "1", 1)
+        // mostra o fim do log enquanto o jogo nao desenha, para ver onde parou
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            if self.shown { return timer.invalidate() }
+            guard let log = try? String(contentsOfFile: docs + "/klepton-boot.log", encoding: .isoLatin1)
+            else { return }
+            let end = log.split(separator: "\n").suffix(18).joined(separator: "\n")
+            self.status.text = "estado \(kl_app_guest_state())\n" + end
+        }
         let thread = Thread { [weak self] in
             var ok = kl_app_configure(res, docs) == 0
             if ok { ok = kl_app_boot() == 0 }
-            if ok { ok = kl_app_guest_start() == 0 }
+            if ok {
+                EyeTextures.install()
+                ok = kl_app_guest_start() == 0
+            }
             if !ok { DispatchQueue.main.async { self?.fail() } }
         }
         thread.stackSize = 8 << 20
@@ -102,7 +115,7 @@ final class GameView: MTKView, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             shown = true
         }
-        if state < 0 { fail() } else { status.isHidden = shown }
+        status.isHidden = shown && state >= 0
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
