@@ -33,14 +33,37 @@ MVKFW=$(find "$PWD/mvk" -type d -name MoltenVK.framework -path '*ios-arm64/*' | 
 LD="-force_load $PWD/libklepton.a -lz -lc++"
 for f in AudioToolbox CoreAudio VideoToolbox CoreMedia CoreVideo IOSurface CoreFoundation AVFoundation Foundation Metal QuartzCore UIKit CoreGraphics; do LD="$LD -framework $f"; done
 
-xcodegen generate
-if ! xcodebuild -project QuestTest.xcodeproj -target QuestTest -sdk iphoneos -configuration Release \
-     SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO OTHER_LDFLAGS="$LD" build > xcode.log 2>&1; then
-  echo "== erro no build do app" >> relatorio.txt
-  grep -E -A60 "Undefined symbols|error:" xcode.log | head -150 >> relatorio.txt
-  cat relatorio.txt; exit 1
+# compilar <1 = com MediaPipe, 0 = so Vision>
+compilar() {
+  rm -rf QuestTest.xcodeproj QuestTest.xcworkspace Pods Podfile Podfile.lock build
+  xcodegen generate
+  if [ $1 = 1 ]; then
+    printf "platform :ios, '17.0'\ntarget 'QuestTest' do\n  use_frameworks!\n  pod 'MediaPipeTasksVision'\nend\n" > Podfile
+    pod install --repo-update > pod.log 2>&1 || return 1
+    PROJ="-workspace QuestTest.xcworkspace"
+  else
+    PROJ="-project QuestTest.xcodeproj"
+  fi
+  xcodebuild $PROJ -scheme QuestTest -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release \
+    SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO KL_LDFLAGS="$LD" build > xcode.log 2>&1
+}
+
+MODELO=https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+MP=0
+if curl -sfL --retry 3 "$MODELO" -o hand_landmarker.task && compilar 1; then
+  MP=1
+  echo "rastreamento: MediaPipe + Vision" >> relatorio.txt
+else
+  echo "AVISO: MediaPipe falhou (veja pod.log / xcode-mediapipe.log); compilando so com Vision" >> relatorio.txt
+  cp xcode.log xcode-mediapipe.log 2>/dev/null || true
+  if ! compilar 0; then
+    echo "== erro no build do app" >> relatorio.txt
+    grep -E -A60 "Undefined symbols|error:" xcode.log | head -150 >> relatorio.txt
+    cat relatorio.txt; exit 1
+  fi
 fi
 rm -rf Payload && mkdir Payload && cp -R build/Release-iphoneos/QuestTest.app Payload/
+[ $MP = 1 ] && cp hand_landmarker.task Payload/QuestTest.app/
 bash jogo.sh Payload/QuestTest.app "$MVKFW"
 bash angle.sh Payload/QuestTest.app
 zip -qr QuestTest.ipa Payload

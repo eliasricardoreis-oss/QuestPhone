@@ -1,7 +1,6 @@
 import SwiftUI
 import ARKit
 import SceneKit
-import Vision
 
 struct Root: UIViewControllerRepresentable {
     var game = false
@@ -17,7 +16,11 @@ final class VRController: UIViewController, ARSessionDelegate {
     var game = false
     private var filters = [[OneEuro]](repeating: [OneEuro](repeating: OneEuro(), count: 21), count: 2)
     private var seenAt: [Double] = [0, 0]
-    private var palmAt: [simd_float2?] = [nil, nil]
+    private var realAt: [Double] = [0, 0]             // ultima deteccao de verdade
+    private var recent: [HandSample?] = [nil, nil]
+    private var roots = [OneEuro(), OneEuro()]
+    private let detector = HandDetector()             // so usado na fila "hands"
+    private var engineName = ""
     private let session = ARSession()
     private var controllers = HandControllers()
     private let scene = SCNScene()
@@ -33,7 +36,7 @@ final class VRController: UIViewController, ARSessionDelegate {
     private var labels = [UILabel(), UILabel()]
     private let haptics = Haptics()
     private var toys: Toys?
-    private var palmSize: [Float] = [0.09, 0.09]      // metros; o LiDAR calibra
+    private var handScale: [Float] = [1, 1]           // o LiDAR calibra
     private typealias Held = (p: simd_float3, t: Double)
     private var held = [[Held?]](repeating: [Held?](repeating: nil, count: 21), count: 2)
     private var lastFrame: Double = 0
@@ -122,6 +125,13 @@ final class VRController: UIViewController, ARSessionDelegate {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
+        // o formato 4:3 ve mais em cima e embaixo: as maos saem menos do quadro
+        func tall(_ f: ARConfiguration.VideoFormat) -> CGFloat { f.imageResolution.height / f.imageResolution.width }
+        if let best = ARWorldTrackingConfiguration.supportedVideoFormats
+            .filter({ $0.framesPerSecond >= 60 })
+            .max(by: { (tall($0), -$0.imageResolution.width) < (tall($1), -$1.imageResolution.width) }) {
+            config.videoFormat = best
+        }
         session.run(config)
     }
 
@@ -158,6 +168,9 @@ final class VRController: UIViewController, ARSessionDelegate {
         // o mundo mudou: esquece o historico antigo
         filters = [[OneEuro]](repeating: [OneEuro](repeating: OneEuro(), count: 21), count: 2)
         held = held.map { $0.map { _ in nil } }
+        roots = [OneEuro(), OneEuro()]
+        recent = [nil, nil]
+        seenAt = [0, 0]
         last = [nil, nil]
         for h in 0..<2 { controllers.lost(h) }
     }
@@ -186,7 +199,7 @@ final class VRController: UIViewController, ARSessionDelegate {
             if ProcessInfo.processInfo.thermalState.rawValue >= 2 { tracking += " | ESQUENTANDO" }
             let e = now - seenAt[0] < 0.3 ? controllers.buttonName(0) : "--"
             let d = now - seenAt[1] < 0.3 ? controllers.buttonName(1) : "--"
-            let text = "E \(e) | D \(d) | \(detections) fps\(tracking)"
+            let text = "E \(e) | D \(d) | \(engineName) \(detections) fps\(tracking)"
             labels.forEach { $0.text = text }
             frames = 0; detections = 0; since = now
         }
@@ -203,84 +216,107 @@ final class VRController: UIViewController, ARSessionDelegate {
         let pose = frame.camera.transform
         let depthMap = frame.sceneDepth?.depthMap
         let captured = frame.timestamp
+        let hints: [HandSample] = (0..<2).compactMap { now - realAt[$0] < 0.35 ? recent[$0] : nil }
         queue.async(qos: .userInteractive) { [weak self] in
-            let request = VNDetectHumanHandPoseRequest()
-            request.maximumHandCount = 2
-            try? VNImageRequestHandler(cvPixelBuffer: image, orientation: .up).perform([request])
-            let found = request.results ?? []
+            guard let self else { return }
+            let found = self.detector.detect(image, time: captured, hints: hints)
+            let name = self.detector.name
             let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
             DispatchQueue.main.async {
-                self?.apply(found, size: size, k: k, pose: pose, depthMap: depthMap, captured: captured)
-                self?.busy = false
+                self.engineName = name
+                self.apply(found, size: size, k: k, pose: pose, depthMap: depthMap, captured: captured)
+                self.busy = false
             }
         }
     }
 
-    private func apply(_ hands: [VNHumanHandPoseObservation], size: CGSize,
-                       k: simd_float3x3, pose: simd_float4x4, depthMap: CVPixelBuffer?, captured: Double) {
+    // qual deteccao e qual mao: posicao anterior vale mais que o palpite de lado
+    private func assign(_ found: [HandSample], now: Double) -> [(Int, HandSample)] {
+        func cost(_ s: HandSample, _ h: Int) -> Float {
+            var c: Float = s.right == (h == 1) ? 0 : 1.5
+            if now - seenAt[h] < 0.5, let old = recent[h]?.middle, let m = s.middle {
+                c += min(simd_distance(old, m) / max(s.palm, 1), 6)
+            } else {
+                c += 2
+            }
+            return c
+        }
+        if found.count >= 2 {
+            let straight = cost(found[0], 0) + cost(found[1], 1)
+            let crossed = cost(found[0], 1) + cost(found[1], 0)
+            return straight <= crossed ? [(0, found[0]), (1, found[1])] : [(1, found[0]), (0, found[1])]
+        }
+        return found.map { (cost($0, 0) <= cost($0, 1) ? 0 : 1, $0) }
+    }
+
+    private func apply(_ found: [HandSample], size: CGSize, k: simd_float3x3, pose: simd_float4x4,
+                       depthMap: CVPixelBuffer?, captured: Double) {
         detections += 1
         var seen = [false, false]
-        let order: [VNHumanHandPoseObservation.JointName] = [
-            .wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip,
-            .indexMCP, .indexPIP, .indexDIP, .indexTip,
-            .middleMCP, .middlePIP, .middleDIP, .middleTip,
-            .ringMCP, .ringPIP, .ringDIP, .ringTip,
-            .littleMCP, .littlePIP, .littleDIP, .littleTip]
-
         let now = CACurrentMediaTime()
-        for obs in hands {
-            var h = obs.chirality == .right ? 1 : 0
-            if seen[h] { h = 1 - h }
-            guard let pts = try? obs.recognizedPoints(.all) else { continue }
-            func px(_ j: VNHumanHandPoseObservation.JointName) -> simd_float2? {
-                guard let p = pts[j], p.confidence > 0.3 else { return nil }
-                return simd_float2(Float(p.location.x * size.width),
-                                   Float((1 - p.location.y) * size.height))
-            }
-            guard let wrist = px(.wrist), let middle = px(.middleMCP) else { continue }
+        for (h, sample) in assign(found, now: now) {
+            let pts = sample.pts
+            guard let wrist = pts[0], let middle = pts[9] else { continue }
             let palm = simd_distance(wrist, middle)
             if palm < 5 { continue }
-            // o Vision as vezes troca esquerda/direita: confia na posicao anterior
-            let other = 1 - h
-            if !seen[other], now - seenAt[other] < 0.3, let o = palmAt[other], simd_distance(o, middle) < palm,
-               palmAt[h].map({ simd_distance($0, middle) > palm * 2 }) ?? true { h = other }
             seen[h] = true
-            palmAt[h] = middle
+            recent[h] = sample
             let dt = Float(now - seenAt[h])
             seenAt[h] = now
+            if !sample.tracked { realAt[h] = now }
 
-            // profundidade: LiDAR quando tem; senao, o tamanho da mao (calibrado pelo LiDAR)
-            let size3 = palmSize[h] * Cfg.handSize
-            var d = k[0][0] * size3 / palm
-            if let a = px(.indexMCP), let b = px(.littleMCP), simd_distance(a, b) > 5 {
-                d = min(d, k[0][0] * size3 * 0.72 / simd_distance(a, b))
+            // distancia da mao: forma 3D do MediaPipe, ou tamanho aparente; LiDAR manda quando existe
+            let scale = handScale[h] * Cfg.handSize
+            var estimates: [Float] = []
+            for (a, b) in [(0, 9), (5, 17), (0, 5), (0, 17)] {
+                guard let p = pts[a], let q = pts[b], simd_distance(p, q) > 5 else { continue }
+                var metres: Float = a == 0 && b == 9 ? 0.09 : a == 5 ? 0.065 : 0.085
+                if let w = sample.world { metres = simd_length(simd_float2(w[a].x - w[b].x, w[a].y - w[b].y)) }
+                if metres > 0.02 { estimates.append(k[0][0] * metres / simd_distance(p, q)) }
             }
+            estimates.sort()
+            // sem forma 3D, a mao virada encurta as medidas: a menor distancia e a melhor
+            let raw: Float? = estimates.isEmpty ? nil
+                : sample.world == nil ? estimates[0] : estimates[estimates.count / 2]
             let measured = depthMap.flatMap { lidarDepth($0, (wrist + middle) / 2, size) }
-            let target = min(max(measured ?? d, 0.15), 1.0)
-            if dt > 0.3 {
-                depth[h] = target
-            } else {
-                // variacao grande = movimento real; pequena = ruido
-                let jump = abs(target - depth[h])
-                let base: Float = measured == nil ? 0.15 : 0.35
-                depth[h] += (target - depth[h]) * min(base + jump * 4, 0.85)
+            if let target0 = measured ?? raw.map({ $0 * scale }) {
+                let target = min(max(target0, 0.12), 1.1)
+                if dt > 0.3 {
+                    depth[h] = target
+                } else {
+                    let jump = abs(target - depth[h])
+                    let base: Float = measured == nil ? 0.15 : 0.35
+                    depth[h] += (target - depth[h]) * min(base + jump * 4, 0.85)
+                }
             }
-            if let m = measured {
-                let real = m * palm / k[0][0]
-                if real > 0.06 && real < 0.12 { palmSize[h] += (real - palmSize[h]) * 0.03 }
+            if let m = measured, let r = raw, !sample.tracked {
+                let ratio = m / r
+                if ratio > 0.7 && ratio < 1.4 { handScale[h] += (ratio - handScale[h]) * 0.03 }
             }
 
-            func world(_ p: simd_float2) -> simd_float3 {
-                let z = depth[h]
+            func unproject(_ p: simd_float2, _ z: Float) -> simd_float3 {
                 let c = simd_float4((p.x - k[2][0]) * z / k[0][0],
                                     -(p.y - k[2][1]) * z / k[1][1], -z, 1)
                 let w = pose * c
                 return simd_float3(w.x, w.y, w.z)
             }
+            // cada dedo na sua profundidade quando ha forma 3D
+            var rawPoints = [simd_float3?](repeating: nil, count: 21)
+            for i in 0..<21 {
+                guard let p = pts[i] else { continue }
+                var z = depth[h]
+                if let w = sample.world { z += (w[i].z - (w[0].z + w[9].z) / 2) * scale }
+                rawPoints[i] = unproject(p, max(z, 0.08))
+            }
+            // filtra a palma (responde rapido) separada dos dedos (mais estaveis)
+            let knuckles = [0, 5, 9, 17].compactMap { rawPoints[$0] }
+            let center = knuckles.reduce(simd_float3(0, 0, 0), +) / Float(max(knuckles.count, 1))
+            let step = max(dt, 0.001)
+            let root = roots[h].step(center, dt: step)
             var points = [simd_float3?](repeating: nil, count: 21)
-            for (i, name) in order.enumerated() {
-                if let p = px(name) {
-                    let q = filters[h][i].step(world(p), dt: max(dt, 0.001))
+            for i in 0..<21 {
+                if let p = rawPoints[i] {
+                    let q = root + filters[h][i].step(p - center, dt: step)
                     points[i] = q
                     held[h][i] = (q, now)
                 } else if let old = held[h][i], now - old.t < 0.15 {
@@ -289,32 +325,44 @@ final class VRController: UIViewController, ARSessionDelegate {
             }
             // palma virada para o rosto (sinal muda entre as maos)
             var facing = false
-            if let a = px(.indexMCP), let b = px(.littleMCP) {
+            if let a = pts[5], let b = pts[17] {
                 let u = a - wrist, v = b - wrist
                 let cross = (u.x * v.y - u.y * v.x) / (palm * palm)
                 facing = h == 0 ? cross > 0.25 : cross < -0.25
             }
             controllers.update(hand: h, joints: points, pose: pose, palmFacing: facing,
                                age: CACurrentMediaTime() - captured)
-            for (i, name) in order.enumerated() {
+
+            // no teste, desenha a mao onde o controle esta (com o alcance extra)
+            let offset = controllers.offset(h)
+            for i in 0..<21 {
                 if let p = points[i] {
-                    joints[h][i].simdPosition = p
+                    joints[h][i].simdPosition = p + offset
                     joints[h][i].isHidden = false
                 } else {
                     joints[h][i].isHidden = true
                 }
             }
 
-            if !controllers.gripping(h), let t = px(.thumbTip), let i = px(.indexTip), simd_distance(t, i) < palm * 0.3 {
-                stroke(h, to: world((t + i) / 2))
+            if !controllers.gripping(h), let t = points[4], let i = points[8],
+               let w = points[0], let m = points[9],
+               simd_distance(t, i) < simd_distance(w, m) * 0.3 {
+                stroke(h, to: (t + i) / 2 + offset)
             } else {
                 last[h] = nil
             }
         }
-        for h in 0..<2 where !seen[h] && now - seenAt[h] > 0.3 {
-            joints[h].forEach { $0.isHidden = true }
-            last[h] = nil
-            controllers.lost(h)
+        // mao fora do quadro: continua por um tempo em vez de sumir
+        for h in 0..<2 where !seen[h] {
+            let gone = now - seenAt[h]
+            if gone > Double(Cfg.coast) {
+                joints[h].forEach { $0.isHidden = true }
+                last[h] = nil
+                recent[h] = nil
+                controllers.lost(h)
+            } else if gone > 0.08 {
+                controllers.coast(hand: h, pose: pose, gone: gone)
+            }
         }
     }
 

@@ -21,3 +21,5 @@ workflows:
       - relatorio.txt
       - xcode.log
       - angle.log
+      - pod.log
+      - xcode-mediapipe.log

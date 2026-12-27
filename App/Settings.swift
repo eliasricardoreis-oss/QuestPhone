@@ -8,6 +8,8 @@ enum Cfg {
     static func b(_ key: String, _ def: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? def
     }
+    static var boost: Float { f("boost", 0.8) }
+    static var coast: Float { f("coast", 1.2) }
     static var height: Float { f("height", 1.6) }
     static var reach: Float { f("reach", 1) }
     static var stickRange: Float { f("stickRange", 0.08) }
@@ -19,6 +21,9 @@ enum Cfg {
 }
 
 struct SettingsView: View {
+    @AppStorage("engine") private var engine = 0.0
+    @AppStorage("boost") private var boost = 0.8
+    @AppStorage("coast") private var coast = 1.2
     @AppStorage("height") private var height = 1.6
     @AppStorage("reach") private var reach = 1.0
     @AppStorage("stickRange") private var stickRange = 0.08
@@ -30,6 +35,15 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Picker("Rastreamento", selection: $engine) {
+                Text("Auto").tag(0.0)
+                Text("MediaPipe").tag(1.0)
+                Text("Vision").tag(2.0)
+                Text("Fusão").tag(3.0)
+            }
+            .pickerStyle(.segmented)
+            row("Alcance extra ao esticar", $boost, 0...3)
+            row("Manter mão fora da câmera (s)", $coast, 0.3...3)
             row("Altura dos olhos (m)", $height, 0.8...2.1)
             row("Alcance do braço", $reach, 1.0...1.8)
             row("Curso do analógico (m)", $stickRange, 0.04...0.15)

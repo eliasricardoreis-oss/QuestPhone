@@ -21,6 +21,11 @@ struct HandControllers {
         var dragged = false
         var clickUntil: Double = 0
         var menuSince: Double?
+        var out: simd_float3?               // posicao enviada ao jogo
+        var offset = simd_float3(0, 0, 0)   // alcance extra aplicado
+        var local = simd_float3(0, 0, 0)    // posicao em relacao a cabeca
+        var trigger: Float = 0
+        var buttons: UInt32 = 0
     }
 
     var menu = false            // toque longo na tela
@@ -28,7 +33,8 @@ struct HandControllers {
     private var hands = [Hand(), Hand()]
 
     func gripping(_ h: Int) -> Bool { hands[h].fist }
-    func position(_ h: Int) -> simd_float3? { hands[h].pos }
+    func position(_ h: Int) -> simd_float3? { hands[h].out }
+    func offset(_ h: Int) -> simd_float3 { hands[h].offset }
     func velocity(_ h: Int) -> simd_float3 { hands[h].velocity }
     func rotation(_ h: Int) -> simd_quatf { hands[h].rot }
     func buttonName(_ h: Int) -> String {
@@ -168,19 +174,64 @@ struct HandControllers {
         }
         s.pos = palmBase
 
-        // alcance do braco e compensacao do atraso da camera
-        let head = simd_float3(pose.columns.3.x, pose.columns.3.y, pose.columns.3.z)
-        var out = head + (palmBase - head) * Cfg.reach
+        let local = pose.inverse * simd_float4(palmBase.x, palmBase.y, palmBase.z, 1)
+        s.local = simd_float3(local.x, local.y, local.z)
+        // alcance e compensacao do atraso da camera
+        var out = Self.reached(palmBase, h, pose)
+        s.offset = out - palmBase
         if Cfg.predict && simd_length(s.velocity) > 0.15 {
             out += s.velocity * Float(min(max(age, 0), 0.06))
         }
 
         let q = s.rot.vector
         let v = s.velocity * Cfg.reach, a = s.spin
+        s.out = out
+        s.trigger = trigger
+        s.buttons = buttons
         kl_ovrp_set_hand_motion(Int32(h), out.x, out.y + Cfg.height, out.z,
                                 q.x, q.y, q.z, q.w, v.x, v.y, v.z, a.x, a.y, a.z)
         kl_ovrp_set_controller_input(Int32(h), buttons, buttons,
                                      trigger, s.fist ? 1 : 0, stick.x, stick.y)
+        hands[h] = s
+    }
+
+    // alcance: escala a partir da cabeca + ganho extra quando o braco estica (tecnica Go-Go)
+    private static func reached(_ p: simd_float3, _ h: Int, _ pose: simd_float4x4) -> simd_float3 {
+        let head = simd_float3(pose.columns.3.x, pose.columns.3.y, pose.columns.3.z)
+        let right = simd_float3(pose.columns.0.x, pose.columns.0.y, pose.columns.0.z)
+        let shoulder = head + right * (h == 0 ? -0.17 : 0.17) + simd_float3(0, -0.22, 0)
+        let d = p - shoulder
+        let r = simd_length(d)
+        let extra = max(0, r - 0.32) * Cfg.boost
+        let stretched = r > 0.001 ? shoulder + d * ((r + extra) / r) : p
+        return head + (stretched - head) * Cfg.reach
+    }
+
+    // camera perdeu a mao: desliza com a ultima velocidade e depois acompanha a cabeca
+    mutating func coast(hand h: Int, pose: simd_float4x4, gone: Double) {
+        guard let pos = hands[h].pos else { return }
+        var s = hands[h]
+        var p: simd_float3
+        if gone < 0.25 {
+            let t = Float(gone)
+            p = pos + s.velocity * (t - 2 * t * t)
+            let l = pose.inverse * simd_float4(p.x, p.y, p.z, 1)
+            s.local = simd_float3(l.x, l.y, l.z)
+        } else {
+            let w = pose * simd_float4(s.local.x, s.local.y, s.local.z, 1)
+            p = simd_float3(w.x, w.y, w.z)
+            s.velocity = .zero
+            s.history = []
+        }
+        let out = Self.reached(p, h, pose)
+        s.out = out
+        let q = s.rot.vector, v = s.velocity
+        kl_ovrp_set_hand_motion(Int32(h), out.x, out.y + Cfg.height, out.z,
+                                q.x, q.y, q.z, q.w, v.x, v.y, v.z, 0, 0, 0)
+        // o grip fica (nao larga o objeto); botoes e gatilho soltam logo
+        let keep = gone < 0.25
+        let bits = (keep ? s.buttons : 0) | (h == 0 ? menuBit : 0)
+        kl_ovrp_set_controller_input(Int32(h), bits, bits, keep ? s.trigger : 0, s.fist ? 1 : 0, 0, 0)
         hands[h] = s
     }
 

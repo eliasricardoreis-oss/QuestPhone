@@ -6,10 +6,13 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
+    scheme: {}
     sources: [App]
     settings:
       base:
         SWIFT_VERSION: "5.0"
+        OTHER_LDFLAGS: "$(inherited) $(KL_LDFLAGS)"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "1"
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
