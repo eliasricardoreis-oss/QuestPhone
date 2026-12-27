@@ -1,6 +1,7 @@
 import UIKit
 import simd
 import Vision
+import QuartzCore
 import CoreImage
 #if canImport(MediaPipeTasksVision)
 import MediaPipeTasksVision
@@ -41,6 +42,15 @@ struct HandSample {
 final class HandDetector {
     // 0 = automatico, 1 = so MediaPipe, 2 = so Vision, 3 = fusao
     private var previous: CVPixelBuffer?
+    // Fusao: o Vision roda em paralelo e so corrige o MediaPipe, sem segurar o fps
+    private struct Correction { var anchor: simd_float2; var delta: [simd_float2?]; var time: Double }
+    private let side = DispatchQueue(label: "vision", qos: .userInitiated)
+    private let lock = NSLock()
+    private var sideBusy = false
+    private var corrections: [Correction] = []
+    private var extras: (hands: [HandSample], time: Double) = ([], 0)
+    private var searchCount = 0
+    private(set) var milliseconds = 0.0
     #if canImport(MediaPipeTasksVision)
     private var landmarker: HandLandmarker?
     private var pool: CVPixelBufferPool?
@@ -53,20 +63,29 @@ final class HandDetector {
     init() {
         #if canImport(MediaPipeTasksVision)
         guard let path = Bundle.main.path(forResource: "hand_landmarker", ofType: "task") else { return }
-        let options = HandLandmarkerOptions()
+        var options = HandLandmarkerOptions()
         options.baseOptions.modelAssetPath = path
+        if Cfg.gpu { options.baseOptions.delegate = .GPU }
         options.runningMode = .video
         options.numHands = 2
         options.minHandDetectionConfidence = 0.4
         options.minHandPresenceConfidence = 0.4
         options.minTrackingConfidence = 0.4
         landmarker = try? HandLandmarker(options: options)
+        if landmarker == nil {   // GPU recusou: volta para a CPU
+            options.baseOptions.delegate = .CPU
+            landmarker = try? HandLandmarker(options: options)
+        }
         #endif
     }
 
     // hints: ultima posicao de cada mao vista ha pouco
     func detect(_ image: CVPixelBuffer, time: Double, hints: [HandSample]) -> [HandSample] {
-        defer { previous = image }
+        let start = CACurrentMediaTime()
+        defer {
+            previous = image
+            milliseconds += ((CACurrentMediaTime() - start) * 1000 - milliseconds) * 0.2
+        }
         let engine = Int(Cfg.f("engine", 0))
         let size = simd_float2(Float(CVPixelBufferGetWidth(image)), Float(CVPixelBufferGetHeight(image)))
         var found = engine == 2 ? [] : mediaPipe(image, time: time, size: size)
@@ -74,8 +93,13 @@ final class HandDetector {
         name = !hasMP || engine == 2 ? "Vision" : engine == 3 ? "Fusao" : engine == 1 ? "MediaPipe" : "Auto"
         if engine == 1 && hasMP { return found }
 
-        if engine == 2 || engine == 3 || !hasMP || found.isEmpty {
+        if engine == 3 && hasMP { fuse(&found, image: image, size: size, time: time) }
+        if engine == 2 || !hasMP {
             merge(&found, vision(image, size: size, roi: nil))
+        } else if found.isEmpty {
+            // procurando as maos: o Vision ajuda so a cada 3 quadros
+            searchCount += 1
+            if searchCount % 3 == 0 { merge(&found, vision(image, size: size, roi: nil)) }
         }
         // zoom onde faltou uma mao
         for hint in hints where found.count < 2 && !found.contains(where: { $0.same(as: hint) }) {
@@ -94,6 +118,50 @@ final class HandDetector {
         #else
         return false
         #endif
+    }
+
+    private func fuse(_ found: inout [HandSample], image: CVPixelBuffer, size: simd_float2, time: Double) {
+        let raw = found
+        lock.lock()
+        let fixes = corrections, extra = extras
+        let start = !sideBusy && ProcessInfo.processInfo.thermalState.rawValue < 2   // quente: pausa
+        if start { sideBusy = true }
+        lock.unlock()
+
+        for i in found.indices {
+            guard let m = found[i].middle,
+                  let fix = fixes.first(where: { time - $0.time < 0.2 && simd_distance($0.anchor, m) < found[i].palm * 1.5 })
+            else { continue }
+            for j in 0..<21 {
+                if let p = found[i].pts[j], let d = fix.delta[j] { found[i].pts[j] = p + d * 0.35 }
+            }
+        }
+        // mao que so o Vision viu
+        if time - extra.time < 0.1 { for e in extra.hands { merge(&found, [e]) } }
+
+        guard start else { return }
+        side.async { [weak self] in
+            guard let self else { return }
+            let seen = self.vision(image, size: size, roi: nil)
+            var fresh: [Correction] = []
+            var only: [HandSample] = []
+            for v in seen {
+                guard let mp = raw.first(where: { $0.same(as: v) }), let anchor = mp.middle else {
+                    only.append(v)
+                    continue
+                }
+                let delta: [simd_float2?] = (0..<21).map { j -> simd_float2? in
+                    guard let a = mp.pts[j], let b = v.pts[j], simd_distance(a, b) < mp.palm * 0.5 else { return nil }
+                    return b - a
+                }
+                fresh.append(Correction(anchor: anchor, delta: delta, time: time))
+            }
+            self.lock.lock()
+            self.corrections = fresh
+            self.extras = (only, time)
+            self.sideBusy = false
+            self.lock.unlock()
+        }
     }
 
     private func merge(_ found: inout [HandSample], _ extra: [HandSample]) {
@@ -152,10 +220,10 @@ final class HandDetector {
     }
 
     #if canImport(MediaPipeTasksVision)
-    // o MediaPipe quer BGRA; o ARKit entrega YUV (reduzido para 960 de largura)
+    // o MediaPipe quer BGRA; o ARKit entrega YUV (reduzido para 640 de largura)
     private func convert(_ image: CVPixelBuffer) -> CVPixelBuffer? {
-        let scale = 960 / CGFloat(CVPixelBufferGetWidth(image))
-        let w = 960, h = Int(CGFloat(CVPixelBufferGetHeight(image)) * scale)
+        let scale = 640 / CGFloat(CVPixelBufferGetWidth(image))
+        let w = 640, h = Int(CGFloat(CVPixelBufferGetHeight(image)) * scale)
         if pool == nil {
             let attrs: [String: Any] = [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,

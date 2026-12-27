@@ -8,6 +8,8 @@ enum Cfg {
     static func b(_ key: String, _ def: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? def
     }
+    static var gpu: Bool { b("gpu", false) }
+    static var clickHaptic: Bool { b("clickHaptic", true) }
     static var boost: Float { f("boost", 0.8) }
     static var coast: Float { f("coast", 1.2) }
     static var height: Float { f("height", 1.6) }
@@ -22,6 +24,8 @@ enum Cfg {
 
 struct SettingsView: View {
     @AppStorage("engine") private var engine = 0.0
+    @AppStorage("gpu") private var gpu = false
+    @AppStorage("clickHaptic") private var clickHaptic = true
     @AppStorage("boost") private var boost = 0.8
     @AppStorage("coast") private var coast = 1.2
     @AppStorage("height") private var height = 1.6
@@ -42,6 +46,8 @@ struct SettingsView: View {
                 Text("Fusão").tag(3.0)
             }
             .pickerStyle(.segmented)
+            Toggle("MediaPipe na GPU (vale ao reabrir o teste)", isOn: $gpu)
+            Toggle("Vibrar ao apertar botão", isOn: $clickHaptic)
             row("Alcance extra ao esticar", $boost, 0...3)
             row("Manter mão fora da câmera (s)", $coast, 0.3...3)
             row("Altura dos olhos (m)", $height, 0.8...2.1)
@@ -58,6 +64,7 @@ struct SettingsView: View {
             Polegar+médio: X/A | polegar+mindinho: Y/B
             Polegar+anelar e arrastar: analógico | toque rápido: clique
             Palma esquerda para você + pinça (0,5 s): Menu
+            Palma direita para você + pinça (1 s): recentralizar
             """).font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: 460)

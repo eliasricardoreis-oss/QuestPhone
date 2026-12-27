@@ -26,10 +26,15 @@ struct HandControllers {
         var local = simd_float3(0, 0, 0)    // posicao em relacao a cabeca
         var trigger: Float = 0
         var buttons: UInt32 = 0
+        var stamp: Double = 0
     }
 
     var menu = false            // toque longo na tela
     private var gestureMenu = false
+    private(set) var clicks = 0             // conta apertos, para a vibracao de clique
+    var wantsRecenter = false
+    private var recenterSince: Double?
+    private var recenterDone = false
     private var hands = [Hand(), Hand()]
 
     func gripping(_ h: Int) -> Bool { hands[h].fist }
@@ -96,6 +101,7 @@ struct HandControllers {
                 // soltou o anelar rapido e sem arrastar: clique do analogico
                 if s.finger == 16 && !s.dragged && now - s.pinchStart < 0.3 { s.clickUntil = now + 0.15 }
                 s.finger = finger
+                if finger != 0 && finger != 16 { clicks += 1 }
                 s.pinchStart = now
                 s.dragged = false
             }
@@ -118,6 +124,21 @@ struct HandControllers {
             } else {
                 s.menuSince = nil
                 gestureMenu = false
+            }
+        }
+
+        // recentralizar: palma direita virada para o rosto + pinca
+        if h == 1 {
+            if palmFacing && s.finger == 8 {
+                trigger = 0
+                if recenterSince == nil { recenterSince = now }
+                if !recenterDone && now - (recenterSince ?? now) > 1 {
+                    recenterDone = true
+                    wantsRecenter = true
+                }
+            } else {
+                recenterSince = nil
+                recenterDone = false
             }
         }
 
@@ -188,6 +209,7 @@ struct HandControllers {
         s.out = out
         s.trigger = trigger
         s.buttons = buttons
+        s.stamp = now
         kl_ovrp_set_hand_motion(Int32(h), out.x, out.y + Cfg.height, out.z,
                                 q.x, q.y, q.z, q.w, v.x, v.y, v.z, a.x, a.y, a.z)
         kl_ovrp_set_controller_input(Int32(h), buttons, buttons,
@@ -205,6 +227,21 @@ struct HandControllers {
         let extra = max(0, r - 0.32) * Cfg.boost
         let stretched = r > 0.001 ? shoulder + d * ((r + extra) / r) : p
         return head + (stretched - head) * Cfg.reach
+    }
+
+    // entre uma deteccao e outra: move o controle a 60 Hz com a velocidade atual
+    func tick() {
+        guard Cfg.predict else { return }
+        let now = CACurrentMediaTime()
+        for h in 0..<2 {
+            let s = hands[h]
+            let age = now - s.stamp
+            guard let out = s.out, age > 0.008, age < 0.06, simd_length(s.velocity) > 0.15 else { continue }
+            let v = s.velocity * Cfg.reach, a = s.spin, q = s.rot.vector
+            let p = out + v * Float(age)
+            kl_ovrp_set_hand_motion(Int32(h), p.x, p.y + Cfg.height, p.z,
+                                    q.x, q.y, q.z, q.w, v.x, v.y, v.z, a.x, a.y, a.z)
+        }
     }
 
     // camera perdeu a mao: desliza com a ultima velocidade e depois acompanha a cabeca

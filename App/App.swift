@@ -21,6 +21,8 @@ final class VRController: UIViewController, ARSessionDelegate {
     private var roots = [OneEuro(), OneEuro()]
     private let detector = HandDetector()             // so usado na fila "hands"
     private var engineName = ""
+    private var milliseconds = 0
+    private var clicks = 0
     private let session = ARSession()
     private var controllers = HandControllers()
     private let scene = SCNScene()
@@ -187,6 +189,7 @@ final class VRController: UIViewController, ARSessionDelegate {
         frames += 1
         let now = CACurrentMediaTime()
         if game { haptics.poll() }
+        controllers.tick()
         toys?.step(controllers, dt: Float(min(max(frame.timestamp - lastFrame, 0), 0.05)))
         lastFrame = frame.timestamp
         if now - since >= 1 {
@@ -199,7 +202,7 @@ final class VRController: UIViewController, ARSessionDelegate {
             if ProcessInfo.processInfo.thermalState.rawValue >= 2 { tracking += " | ESQUENTANDO" }
             let e = now - seenAt[0] < 0.3 ? controllers.buttonName(0) : "--"
             let d = now - seenAt[1] < 0.3 ? controllers.buttonName(1) : "--"
-            let text = "E \(e) | D \(d) | \(engineName) \(detections) fps\(tracking)"
+            let text = "E \(e) | D \(d) | \(engineName) \(detections) fps \(milliseconds)ms\(tracking)"
             labels.forEach { $0.text = text }
             frames = 0; detections = 0; since = now
         }
@@ -221,9 +224,11 @@ final class VRController: UIViewController, ARSessionDelegate {
             guard let self else { return }
             let found = self.detector.detect(image, time: captured, hints: hints)
             let name = self.detector.name
+            let cost = Int(self.detector.milliseconds)
             let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
             DispatchQueue.main.async {
                 self.engineName = name
+                self.milliseconds = cost
                 self.apply(found, size: size, k: k, pose: pose, depthMap: depthMap, captured: captured)
                 self.busy = false
             }
@@ -351,6 +356,16 @@ final class VRController: UIViewController, ARSessionDelegate {
             } else {
                 last[h] = nil
             }
+        }
+        if controllers.clicks != clicks {
+            clicks = controllers.clicks
+            haptics.tap()
+        }
+        if controllers.wantsRecenter {
+            controllers.wantsRecenter = false
+            recenter()
+            haptics.tap()
+            return
         }
         // mao fora do quadro: continua por um tempo em vez de sumir
         for h in 0..<2 where !seen[h] {

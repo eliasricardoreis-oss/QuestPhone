@@ -38,7 +38,7 @@ compilar() {
   rm -rf QuestTest.xcodeproj QuestTest.xcworkspace Pods Podfile Podfile.lock build
   xcodegen generate
   if [ $1 = 1 ]; then
-    printf "platform :ios, '17.0'\ntarget 'QuestTest' do\n  use_frameworks!\n  pod 'MediaPipeTasksVision'\nend\n" > Podfile
+    printf "platform :ios, '17.0'\ntarget 'QuestTest' do\n  use_frameworks!\n  pod 'MediaPipeTasksVision', '~> 0.10.14'\nend\n" > Podfile
     pod install --repo-update > pod.log 2>&1 || return 1
     PROJ="-workspace QuestTest.xcworkspace"
   else

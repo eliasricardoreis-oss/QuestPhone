@@ -1,11 +1,17 @@
 import Foundation
 import CoreHaptics
+import UIKit
 
 // a vibracao que o jogo pede nos controles sai no motor do iPhone
 final class Haptics {
     private var engine: CHHapticEngine?
     private var player: CHHapticAdvancedPatternPlayer?
     private var playing = false
+    private let impact = UIImpactFeedbackGenerator(style: .light)
+
+    func tap() {
+        if Cfg.clickHaptic { impact.impactOccurred() }
+    }
 
     init() {
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
