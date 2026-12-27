@@ -17,12 +17,13 @@ for d in runtime runtime/{jni,libc,gfx,xr,media,guest,diag}; do INC="$INC -I$d";
 printf 'include Makefile\nprint-src:\n\t@echo $(RUNTIME_SHIP) $(RUNTIME_DIAG)\n' > p.mk
 SRCS="$(make -s -f p.mk print-src) visionos/Sources/kl_app.c"
 rm -rf obj && mkdir obj
-n=0
+n=0; ruins=0
 for f in $SRCS; do
   n=$((n+1))
   xcrun --sdk iphoneos clang -c -O2 -target arm64-apple-ios17.0 -isysroot "$SDK" $INC "$f" -o obj/$n.o 2>err.txt \
-    || { echo "== $f" >> relatorio.txt; grep -m10 "error:" err.txt >> relatorio.txt; exit 1; }
+    || { echo "== $f" >> relatorio.txt; grep -m10 "error:" err.txt >> relatorio.txt; ruins=1; }
 done
+[ $ruins = 0 ] || { rm -f err.txt; exit 1; }
 xcrun libtool -static -o libklepton.a obj/*.o
 
 curl -sfL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar -o mvk.tar

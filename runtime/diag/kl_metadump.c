@@ -4,7 +4,15 @@
 #include <string.h>
 #include <stdint.h>
 #include <mach/mach.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+// o SDK do iOS bloqueia <mach/mach_vm.h>, mas a funcao existe no sistema
+#include <mach/mach.h>
+extern kern_return_t mach_vm_region_recurse(vm_map_t, mach_vm_address_t *, mach_vm_size_t *,
+                                            natural_t *, vm_region_recurse_info_t, mach_msg_type_number_t *);
+#else
 #include <mach/mach_vm.h>
+#endif
 #include <sys/mman.h>
 #include <unistd.h>
 #include <fcntl.h>
