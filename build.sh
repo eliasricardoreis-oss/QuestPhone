@@ -1,12 +1,22 @@
 #!/bin/bash
 set -eo pipefail
+: > relatorio.txt
+# em qualquer falha, imprime onde parou e o motivo no log do Codemagic
+falhou() {
+  echo "===== FALHOU: linha $1: $2 ====="
+  for f in relatorio.txt err.txt; do [ -s $f ] && { echo "--- $f"; tail -60 $f; }; done
+  [ -s xcode.log ] && { echo "--- xcode.log"; grep -E -A5 "error:|Undefined symbols|BUILD FAILED" xcode.log | head -80; }
+}
+set -E
+trap 'falhou $LINENO "$BASH_COMMAND"' ERR
+trap 'c=$?; [ $c -ne 0 ] && falhou fim "codigo $c"; true' EXIT
 brew install xcodegen vulkan-headers
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 INC="-Ivisionos/Sources -I$(brew --prefix)/include"
 for d in runtime runtime/{jni,libc,gfx,xr,media,guest,diag}; do INC="$INC -I$d"; done
 printf 'include Makefile\nprint-src:\n\t@echo $(RUNTIME_SHIP) $(RUNTIME_DIAG)\n' > p.mk
 SRCS="$(make -s -f p.mk print-src) visionos/Sources/kl_app.c"
-rm -rf obj && mkdir obj; : > relatorio.txt
+rm -rf obj && mkdir obj
 n=0
 for f in $SRCS; do
   n=$((n+1))
