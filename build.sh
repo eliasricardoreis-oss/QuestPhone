@@ -10,7 +10,7 @@ falhou() {
 set -E
 trap 'falhou $LINENO "$BASH_COMMAND"' ERR
 trap 'c=$?; [ $c -ne 0 ] && falhou fim "codigo $c"; true' EXIT
-brew install xcodegen vulkan-headers
+HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q xcodegen vulkan-headers
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 INC="-Ivisionos/Sources -I$(brew --prefix)/include"
 for d in runtime runtime/{jni,libc,gfx,xr,media,guest,diag}; do INC="$INC -I$d"; done
@@ -20,7 +20,7 @@ rm -rf obj && mkdir obj
 n=0; ruins=0
 for f in $SRCS; do
   n=$((n+1))
-  xcrun --sdk iphoneos clang -c -O2 -target arm64-apple-ios17.0 -isysroot "$SDK" $INC "$f" -o obj/$n.o 2>err.txt \
+  xcrun --sdk iphoneos clang -c -O2 -target arm64-apple-ios17.0 -DKL_TARGET_DEFAULT='"jogo"' -isysroot "$SDK" $INC "$f" -o obj/$n.o 2>err.txt \
     || { echo "== $f" >> relatorio.txt; grep -m10 "error:" err.txt >> relatorio.txt; ruins=1; }
 done
 [ $ruins = 0 ] || { rm -f err.txt; exit 1; }
