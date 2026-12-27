@@ -1,0 +1,15 @@
+int kl_app_configure(const char *resources, const char *container);
+const char *kl_app_status(void);
+#include <stdint.h>
+void kl_ovrp_set_head_pose(float px, float py, float pz, float qx, float qy, float qz, float qw);
+void kl_ovrp_set_hand_motion(int hand, float px, float py, float pz, float qx, float qy, float qz, float qw,
+                             float vx, float vy, float vz, float avx, float avy, float avz);
+void kl_ovrp_set_controller_input(int hand, uint32_t buttons, uint32_t touches,
+                                  float index_trigger, float hand_trigger, float stick_x, float stick_y);
+int kl_app_boot(void);
+int kl_app_guest_start(void);
+void kl_app_guest_publish(void);
+int kl_app_guest_state(void);
+int kl_ovrp_last_complete_stage(void);
+void *kl_glfb_eye_mtl_texture(int eye, int stage, int *out_slice);
+int kl_glfb_eye_mtl_origin_top_left(int eye, int stage);

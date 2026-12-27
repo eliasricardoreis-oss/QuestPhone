@@ -1,0 +1,35 @@
+#!/bin/bash
+set -eo pipefail
+brew install xcodegen vulkan-headers
+SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+INC="-Ivisionos/Sources -I$(brew --prefix)/include"
+for d in runtime runtime/{jni,libc,gfx,xr,media,guest,diag}; do INC="$INC -I$d"; done
+printf 'include Makefile\nprint-src:\n\t@echo $(RUNTIME_SHIP) $(RUNTIME_DIAG)\n' > p.mk
+SRCS="$(make -s -f p.mk print-src) visionos/Sources/kl_app.c"
+rm -rf obj && mkdir obj; : > relatorio.txt
+n=0
+for f in $SRCS; do
+  n=$((n+1))
+  xcrun --sdk iphoneos clang -c -O2 -target arm64-apple-ios17.0 -isysroot "$SDK" $INC "$f" -o obj/$n.o 2>err.txt \
+    || { echo "== $f" >> relatorio.txt; grep -m10 "error:" err.txt >> relatorio.txt; exit 1; }
+done
+xcrun libtool -static -o libklepton.a obj/*.o
+
+curl -sfL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar -o mvk.tar
+rm -rf mvk && mkdir mvk && tar -xf mvk.tar -C mvk
+MVKFW=$(find "$PWD/mvk" -type d -name MoltenVK.framework -path '*ios-arm64/*' | head -1)
+[ -n "$MVKFW" ] || { echo "MoltenVK.framework nao encontrado" >> relatorio.txt; exit 1; }
+LD="-force_load $PWD/libklepton.a -lz -lc++"
+for f in AudioToolbox CoreAudio VideoToolbox CoreMedia CoreVideo IOSurface CoreFoundation AVFoundation Foundation Metal QuartzCore UIKit CoreGraphics; do LD="$LD -framework $f"; done
+
+xcodegen generate
+if ! xcodebuild -project QuestTest.xcodeproj -target QuestTest -sdk iphoneos -configuration Release \
+     SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO OTHER_LDFLAGS="$LD" build > xcode.log 2>&1; then
+  echo "== erro no build do app" >> relatorio.txt
+  grep -E -A60 "Undefined symbols|error:" xcode.log | head -150 >> relatorio.txt
+  cat relatorio.txt; exit 1
+fi
+rm -rf Payload && mkdir Payload && cp -R build/Release-iphoneos/QuestTest.app Payload/
+bash jogo.sh Payload/QuestTest.app "$MVKFW"
+zip -qr QuestTest.ipa Payload
+echo "IPA pronto" >> relatorio.txt
