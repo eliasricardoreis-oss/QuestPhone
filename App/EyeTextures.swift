@@ -4,9 +4,16 @@ import Metal
 enum EyeTextures {
     static var store: [Int32: MTLTexture] = [:]
     static let lock = NSLock()
+    static var fence: MTLSharedEvent?
 
     static func install() {
         guard kl_glfb_mtl_device() != nil else { NSLog("ANGLE sem MTLDevice"); return }
+        if let raw = kl_glfb_mtl_device(),
+           let device = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? MTLDevice,
+           let ev = device.makeSharedEvent() {
+            fence = ev
+            kl_glfb_set_gpu_fence(Unmanaged.passUnretained(ev as AnyObject).toOpaque())
+        }
         kl_glfb_set_mtl_provider({ eye, stage, w, h, fmt, out, _ in
             guard let out, let raw = kl_glfb_mtl_device(),
                   let device = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? MTLDevice

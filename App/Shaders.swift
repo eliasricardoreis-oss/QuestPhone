@@ -39,6 +39,7 @@ vertex Out gameVertex(uint id [[vertex_id]]) {
 }
 
 fragment half4 gameFragment(Out in [[stage_in]], constant float4 &p [[buffer(0)]],
+                            constant float3x3 &warp [[buffer(1)]],
                             texture2d_array<half> tex [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 a = float2(p.w, 1.0);
@@ -48,6 +49,10 @@ fragment half4 gameFragment(Out in [[stage_in]], constant float4 &p [[buffer(0)]
     float2 uv = q / a / 2.0;
     float ratio = p.w / (float(tex.get_width()) / float(tex.get_height()));
     uv = uv * (ratio > 1.0 ? float2(ratio, 1.0) : float2(1.0, 1.0 / ratio)) + 0.5;
+    // reprojecao: o jogo desenha 90 graus (tan 1), gira o raio ate a pose daquele quadro
+    float3 ray = warp * float3(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, -1.0);
+    if (ray.z > -0.1) return half4(0, 0, 0, 1);
+    uv = float2(ray.x, -ray.y) / -ray.z * 0.5 + 0.5;
     if (any(uv < 0.0) || any(uv > 1.0)) return half4(0, 0, 0, 1);
     if (p.y < 0.5) uv.y = 1.0 - uv.y;
     return half4(tex.sample(s, uv, uint(p.x)).rgb, 1);

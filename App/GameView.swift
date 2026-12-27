@@ -1,3 +1,4 @@
+import simd
 import MetalKit
 
 // liga o jogo e mostra a imagem de cada olho na metade dele
@@ -90,7 +91,11 @@ final class GameView: MTKView, MTKViewDelegate {
         if state == 1 { kl_app_guest_publish() }
         guard let pipeline, let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
               let cmd = queue?.makeCommandBuffer(),
-              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
+              let enc = { () -> MTLRenderCommandEncoder? in
+                  let value = kl_glfb_gpu_fence_value()   // espera a GPU do jogo terminar
+                  if value != 0, let ev = EyeTextures.fence { cmd.encodeWaitForEvent(ev, value: value) }
+                  return cmd.makeRenderCommandEncoder(descriptor: pass)
+              }() else { return }
         enc.setRenderPipelineState(pipeline)
         let stage = kl_ovrp_last_complete_stage()
         let w = Double(drawableSize.width) / 2, h = Double(drawableSize.height)
@@ -112,6 +117,8 @@ final class GameView: MTKView, MTKViewDelegate {
                                         znear: 0, zfar: 1))
             enc.setFragmentBytes(&p, length: 16, index: 0)
             enc.setFragmentTexture(tex, index: 0)
+            var warp = Head.warp(from: app_stage_tag(stage))
+            enc.setFragmentBytes(&warp, length: MemoryLayout<simd_float3x3>.size, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             shown = true
         }

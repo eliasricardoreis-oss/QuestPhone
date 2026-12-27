@@ -18,3 +18,7 @@ typedef int (*kl_glfb_mtl_provider)(int eye, int stage, int w, int h, uint32_t i
                                     kl_mtl_eye_texture *out, void *ctx);
 void kl_glfb_set_mtl_provider(kl_glfb_mtl_provider fn, void *ctx);
 void *kl_glfb_mtl_device(void);
+uint64_t app_stage_tag(int stage);
+void kl_ovrp_set_head_pose_tag(uint64_t tag);
+void kl_glfb_set_gpu_fence(void *mtl_shared_event);
+uint64_t kl_glfb_gpu_fence_value(void);

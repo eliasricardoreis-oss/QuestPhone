@@ -1383,3 +1383,9 @@ void kl_app_guest_stop(void) {
         fflush(NULL);
     }
 }
+
+// qual pose de cabeca o jogo usou para desenhar esse stage
+uint64_t app_stage_tag(int stage) {
+    kl_ovrp_render_pose r;
+    return kl_ovrp_stage_render_pose(stage, &r) ? r.pose_tag : 0;
+}

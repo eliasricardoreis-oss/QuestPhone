@@ -15,6 +15,9 @@ struct Root: UIViewControllerRepresentable {
 
 final class VRController: UIViewController, ARSessionDelegate {
     var game = false
+    private var filters = [[OneEuro]](repeating: [OneEuro](repeating: OneEuro(), count: 21), count: 2)
+    private var seenAt: [Double] = [0, 0]
+    private var palmAt: [simd_float2?] = [nil, nil]
     private let session = ARSession()
     private var controllers = HandControllers()
     private let scene = SCNScene()
@@ -61,7 +64,7 @@ final class VRController: UIViewController, ARSessionDelegate {
             })
         }
 
-        for offset: Float in [-0.032, 0.032] {
+        for offset: Float in game ? [] : [-0.032, 0.032] {
             let cam = SCNNode()
             cam.camera = SCNCamera()
             cam.camera?.fieldOfView = 80
@@ -99,14 +102,20 @@ final class VRController: UIViewController, ARSessionDelegate {
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(holdMenu)))
 
         session.delegate = self
-        session.run(ARWorldTrackingConfiguration())
+        let config = ARWorldTrackingConfiguration()
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            config.frameSemantics.insert(.sceneDepth)
+        }
+        session.run(config)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width / 2, h = view.bounds.height
+        if eyes.count == 2 {
         eyes[0].frame = CGRect(x: 0, y: 0, width: w - 1, height: h)
         eyes[1].frame = CGRect(x: w + 1, y: 0, width: w - 1, height: h)
+        }
         label.frame = CGRect(x: 40, y: h - 30, width: view.bounds.width - 80, height: 18)
     }
 
@@ -149,21 +158,22 @@ final class VRController: UIViewController, ARSessionDelegate {
         let image = frame.capturedImage
         let k = frame.camera.intrinsics
         let pose = frame.camera.transform
-        queue.async { [weak self] in
+        let depthMap = frame.sceneDepth?.depthMap
+        queue.async(qos: .userInteractive) { [weak self] in
             let request = VNDetectHumanHandPoseRequest()
             request.maximumHandCount = 2
             try? VNImageRequestHandler(cvPixelBuffer: image, orientation: .up).perform([request])
             let found = request.results ?? []
             let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
             DispatchQueue.main.async {
-                self?.apply(found, size: size, k: k, pose: pose)
+                self?.apply(found, size: size, k: k, pose: pose, depthMap: depthMap)
                 self?.busy = false
             }
         }
     }
 
     private func apply(_ hands: [VNHumanHandPoseObservation], size: CGSize,
-                       k: simd_float3x3, pose: simd_float4x4) {
+                       k: simd_float3x3, pose: simd_float4x4, depthMap: CVPixelBuffer?) {
         detections += 1
         var seen = [false, false]
         let order: [VNHumanHandPoseObservation.JointName] = [
@@ -173,6 +183,7 @@ final class VRController: UIViewController, ARSessionDelegate {
             .ringMCP, .ringPIP, .ringDIP, .ringTip,
             .littleMCP, .littlePIP, .littleDIP, .littleTip]
 
+        let now = CACurrentMediaTime()
         for obs in hands {
             var h = obs.chirality == .right ? 1 : 0
             if seen[h] { h = 1 - h }
@@ -185,14 +196,22 @@ final class VRController: UIViewController, ARSessionDelegate {
             guard let wrist = px(.wrist), let middle = px(.middleMCP) else { continue }
             let palm = simd_distance(wrist, middle)
             if palm < 5 { continue }
+            // o Vision as vezes troca esquerda/direita: confia na posicao anterior
+            let other = 1 - h
+            if !seen[other], now - seenAt[other] < 0.3, let o = palmAt[other], simd_distance(o, middle) < palm,
+               palmAt[h].map({ simd_distance($0, middle) > palm * 2 }) ?? true { h = other }
             seen[h] = true
+            palmAt[h] = middle
+            let dt = Float(now - seenAt[h])
+            seenAt[h] = now
 
             // profundidade estimada pelo tamanho da mao (sem LiDAR)
             var d = k[0][0] * 0.09 / palm
             if let a = px(.indexMCP), let b = px(.littleMCP), simd_distance(a, b) > 5 {
                 d = min(d, k[0][0] * 0.065 / simd_distance(a, b))
             }
-            depth[h] += (min(max(d, 0.15), 1.0) - depth[h]) * 0.35
+            let measured = depthMap.flatMap { lidarDepth($0, (wrist + middle) / 2, size) }
+            depth[h] += (min(max(measured ?? d, 0.15), 1.0) - depth[h]) * (measured == nil ? 0.25 : 0.6)
 
             func world(_ p: simd_float2) -> simd_float3 {
                 let z = depth[h]
@@ -201,10 +220,14 @@ final class VRController: UIViewController, ARSessionDelegate {
                 let w = pose * c
                 return simd_float3(w.x, w.y, w.z)
             }
-            controllers.update(hand: h, joints: order.map { px($0).map(world) }, pose: pose)
+            var points = [simd_float3?](repeating: nil, count: 21)
             for (i, name) in order.enumerated() {
-                if let p = px(name) {
-                    joints[h][i].simdPosition = world(p)
+                if let p = px(name) { points[i] = filters[h][i].step(world(p), dt: max(dt, 0.001)) }
+            }
+            controllers.update(hand: h, joints: points, pose: pose)
+            for (i, name) in order.enumerated() {
+                if px(name) != nil, let p = points[i] {
+                    joints[h][i].simdPosition = p
                     joints[h][i].isHidden = false
                 } else {
                     joints[h][i].isHidden = true
@@ -217,7 +240,7 @@ final class VRController: UIViewController, ARSessionDelegate {
                 last[h] = nil
             }
         }
-        for h in 0..<2 where !seen[h] {
+        for h in 0..<2 where !seen[h] && now - seenAt[h] > 0.3 {
             joints[h].forEach { $0.isHidden = true }
             last[h] = nil
             controllers.lost(h)

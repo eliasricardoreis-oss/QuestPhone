@@ -7,6 +7,8 @@ import QuartzCore
 //   polegar+anelar e arrastar = analogico
 struct HandControllers {
     var menu = false
+    private var rot = [simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)]
+    private var smooth = [simd_float3(0, 0, 0), simd_float3(0, 0, 0)]
     func sendMenu() {
         kl_ovrp_set_controller_input(0, menu ? 0x100000 : 0, 0, 0, 0, 0, 0)
     }
@@ -18,6 +20,7 @@ struct HandControllers {
     func head(_ pose: simd_float4x4) {
         let q = simd_quatf(pose).vector
         let p = pose.columns.3
+        Head.push(simd_quatf(pose))
         kl_ovrp_set_head_pose(p.x, p.y + floorHeight, p.z, q.x, q.y, q.z, q.w)
     }
 
@@ -63,7 +66,19 @@ struct HandControllers {
         lastPos[h] = palmBase
         lastTime[h] = now
 
-        let q = simd_quatf(pose).vector   // o controle aponta para onde a cabeca olha
+        // o controle gira junto com a mao
+        var target = simd_quatf(pose)
+        if let index = j[5], let little = j[17] {
+            let z = -simd_normalize(palmBase - wrist)
+            var y = index - little
+            y = simd_normalize(y - z * simd_dot(y, z))
+            let m = simd_float3x3(simd_cross(y, z), y, z)
+            if m.determinant.isFinite && abs(m.determinant - 1) < 0.1 { target = simd_quatf(m) }
+        }
+        rot[h] = simd_slerp(rot[h], target, 0.4)
+        smooth[h] += (v - smooth[h]) * 0.5
+        v = smooth[h]
+        let q = rot[h].vector
         kl_ovrp_set_hand_motion(Int32(h), palmBase.x, palmBase.y + floorHeight, palmBase.z,
                                 q.x, q.y, q.z, q.w, v.x, v.y, v.z, 0, 0, 0)
         kl_ovrp_set_controller_input(Int32(h), buttons, buttons,
